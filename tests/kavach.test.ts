@@ -1,0 +1,200 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { DEMO_PRESETS } from '../src/data/presets.ts';
+import { RECOVERY_ROUTES } from '../src/data/recovery.ts';
+import {
+  applyAnalysisSuccess,
+  createInitialInterventionState,
+  getDisplayedIntervention,
+  selectDemoPreset,
+  stepDemoPreset,
+  updateTranscriptState,
+} from '../src/lib/interventionState.ts';
+import { runSafetyFallback } from '../src/lib/safetyFallback.ts';
+import { validateAnalysisPayload } from '../src/lib/validation.ts';
+
+test('authority name alone never triggers HIGH or CRITICAL risk', () => {
+  const cbiOnly = runSafetyFallback(
+    'Hello, this is Inspector Sharma calling from CBI Mumbai regarding a routine verification.',
+  );
+  assert.equal(cbiOnly.riskLevel, 'LOW');
+  assert.equal(cbiOnly.source, 'fallback');
+
+  const bankOnly = runSafetyFallback(
+    'This is HDFC Bank Fraud Monitoring calling about your recent card activity.',
+  );
+  assert.equal(bankOnly.riskLevel, 'LOW');
+});
+
+test('legitimate bank alert with anti-OTP warning stays LOW risk at Stage 1', () => {
+  const alert = runSafetyFallback(
+    'HDFC Bank Alert: ₹18,400 transaction held. Do not share OTP, PIN, or CVV with anyone. Check your official banking app.',
+  );
+  assert.equal(alert.riskLevel, 'LOW');
+  assert.equal(alert.stage, '1_TRUST');
+  assert.equal(alert.recoveryRoute, 'CHAKSHU_PRE_LOSS');
+});
+
+test('fake CBI digital arrest combination escalates to CRITICAL with exact excerpts', () => {
+  const transcript =
+    'An arrest warrant has been issued in your name. Stay on Skype video with your camera on, lock your room door, and do not speak to your family. Transfer ₹2,50,000 immediately to this government escrow account.';
+  const res = runSafetyFallback(transcript);
+  assert.equal(res.riskLevel, 'CRITICAL');
+  assert.equal(res.stage, '4_FINANCIAL');
+  assert.ok(res.evidence.length >= 2);
+  for (const ev of res.evidence) {
+    assert.ok(
+      transcript.includes(ev.excerpt),
+      `Expected exact transcript excerpt, got: ${ev.excerpt}`,
+    );
+  }
+});
+
+test('AI voice-cloned relative emergency escalates to CRITICAL', () => {
+  const transcript =
+    'Papa I met with a bad road accident and police are taking me to the station! Do not tell Mummy or anyone at home. Send ₹45,000 immediately to this UPI ID.';
+  const res = runSafetyFallback(transcript);
+  assert.equal(res.riskLevel, 'CRITICAL');
+  assert.equal(res.stage, '4_FINANCIAL');
+});
+
+test('recovery routing distinguishes no loss, credentials shared, and money lost', () => {
+  const noLoss = runSafetyFallback(
+    'I received a suspicious Customs call, hung up, did not share any OTP, and no money was lost.',
+  );
+  assert.equal(noLoss.recoveryRoute, 'CHAKSHU_PRE_LOSS');
+
+  const credsShared = runSafetyFallback(
+    'I read out my OTP and installed AnyDesk on my phone, though no money has been deducted yet.',
+  );
+  assert.equal(credsShared.recoveryRoute, 'BANK_FIRST');
+
+  const moneyLost = runSafetyFallback(
+    'I transferred ₹85,000 via UPI 15 minutes ago and received a debit SMS.',
+  );
+  assert.equal(moneyLost.recoveryRoute, 'BANK_AND_1930');
+  assert.equal(moneyLost.stage, '5_RECOVERY');
+});
+
+test('recovery routes never promise guaranteed recovery or 60-minute window', () => {
+  for (const route of Object.values(RECOVERY_ROUTES)) {
+    const combined = `${route.whenToUse} ${route.steps.join(' ')} ${route.disclaimer}`;
+    assert.doesNotMatch(combined, /\b(60[- ]minute|guaranteed recovery|promise)\b/i);
+  }
+});
+
+test('validateAnalysisPayload rejects malformed AI output and accepts valid output', () => {
+  assert.equal(validateAnalysisPayload(null), null);
+  assert.equal(validateAnalysisPayload({ stage: 'INVALID' }), null);
+  assert.equal(
+    validateAnalysisPayload({
+      stage: '2_PRESSURE',
+      riskLevel: 'HIGH',
+      scamPattern: 'Urgency',
+      summary: 'Summary',
+      evidence: [],
+      calmVoiceScript: 'Breathe.',
+      recommendedActions: [],
+      guardianMessage: 'Help',
+      recoveryRoute: 'CHAKSHU_PRE_LOSS',
+    }),
+    null,
+  );
+
+  const valid = validateAnalysisPayload({
+    stage: '2_PRESSURE',
+    riskLevel: 'HIGH',
+    scamPattern: 'Urgency',
+    summary: 'Summary',
+    evidence: [
+      {
+        excerpt: 'within 30 minutes',
+        signal: 'Urgency',
+        explanation: 'Artificial deadline',
+      },
+    ],
+    calmVoiceScript: 'Take a breath.',
+    recommendedActions: ['Hang up immediately.'],
+    guardianMessage: 'Please call me.',
+    recoveryRoute: 'CHAKSHU_PRE_LOSS',
+  });
+  assert.ok(valid);
+  assert.equal(valid.stage, '2_PRESSURE');
+});
+
+test('all 4 demo presets and 6 scenarios are well-formed', () => {
+  assert.equal(DEMO_PRESETS.length, 4);
+  const recoveryPreset = DEMO_PRESETS.find((p) => p.id === 'recovery-scenarios');
+  assert.ok(recoveryPreset);
+  assert.equal(recoveryPreset.steps.length, 3);
+  assert.deepEqual(
+    recoveryPreset.steps.map((s) => s.analysis.recoveryRoute),
+    ['CHAKSHU_PRE_LOSS', 'BANK_FIRST', 'BANK_AND_1930'],
+  );
+});
+
+test('regression: switching presets and analyzing keeps stage, risk, and stepper synchronized', () => {
+  // 1. Select AI Voice-Cloned Relative and advance to Stage 3 (3_ISOLATION)
+  let state = selectDemoPreset('ai-voice-clone-relative', 0)!;
+  assert.ok(state);
+  state = stepDemoPreset(state, 2);
+  let displayed = getDisplayedIntervention(state);
+  assert.equal(state.demoStepper?.stepIndex, 2);
+  assert.equal(displayed.stage, '3_ISOLATION');
+  assert.equal(displayed.result?.riskLevel, 'CRITICAL');
+
+  // 2. Switch to Legitimate Bank Alert -> resets stepper to 0 and Stage 1
+  state = selectDemoPreset('legit-bank-alert', 0)!;
+  displayed = getDisplayedIntervention(state);
+  assert.equal(state.demoStepper?.presetId, 'legit-bank-alert');
+  assert.equal(state.demoStepper?.stepIndex, 0);
+  assert.equal(displayed.stage, '1_TRUST');
+  assert.equal(displayed.result?.riskLevel, 'LOW');
+
+  // 3. Analyze legitimate bank alert -> LOW RISK and Stage 1
+  const legitAnalysis = runSafetyFallback(state.transcript);
+  state = applyAnalysisSuccess(state, legitAnalysis);
+  displayed = getDisplayedIntervention(state);
+  assert.equal(displayed.stage, '1_TRUST');
+  assert.equal(displayed.result?.riskLevel, 'LOW');
+  assert.equal(displayed.result?.source, 'fallback');
+
+  // 4. Switch to Fake CBI Digital Arrest -> resets to initial demo state (no stale analysis)
+  state = selectDemoPreset('cbi-digital-arrest', 0)!;
+  displayed = getDisplayedIntervention(state);
+  assert.equal(state.analysis, null);
+  assert.equal(state.demoStepper?.presetId, 'cbi-digital-arrest');
+  assert.equal(state.demoStepper?.stepIndex, 0);
+  assert.equal(displayed.stage, '1_TRUST');
+  assert.equal(displayed.result?.source, 'preset');
+
+  // 5. Step to Stage 4 and analyze it -> CRITICAL risk and Stage 4
+  state = stepDemoPreset(state, 3);
+  const cbiAnalysis = runSafetyFallback(state.transcript);
+  state = applyAnalysisSuccess(state, cbiAnalysis);
+  displayed = getDisplayedIntervention(state);
+  assert.equal(displayed.stage, '4_FINANCIAL');
+  assert.equal(displayed.result?.riskLevel, 'CRITICAL');
+});
+
+test('editing or clearing transcript invalidates stale analysis', () => {
+  let state = createInitialInterventionState();
+  state = applyAnalysisSuccess(
+    state,
+    runSafetyFallback('Stay on video, lock your door, transfer 50000 now'),
+  );
+  assert.equal(state.isAnalysisStale, false);
+
+  // Editing marks analysis stale and detaches demoStepper
+  state = updateTranscriptState(state, 'Actually just checking my balance');
+  assert.equal(state.isAnalysisStale, true);
+  assert.equal(state.demoStepper, null);
+  assert.equal(getDisplayedIntervention(state).stage, '1_TRUST');
+
+  // Clearing resets analysis and stage cleanly
+  state = updateTranscriptState(state, '   ');
+  assert.equal(state.analysis, null);
+  assert.equal(state.isAnalysisStale, false);
+  assert.equal(getDisplayedIntervention(state).result, null);
+  assert.equal(getDisplayedIntervention(state).stage, '1_TRUST');
+});
