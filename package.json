@@ -8,7 +8,7 @@
     "dev:web": "vite",
     "dev": "node scripts/dev.mjs",
     "build": "vite build",
-    "test": "node --test tests/kavach.test.ts",
+    "test": "node --test tests/kavach.test.ts tests/backend.test.ts",
     "start": "node server/index.mjs --prod",
     "preview": "vite preview"
   },
@@ -17,7 +17,8 @@
     "express": "^4.21.2",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.9",
