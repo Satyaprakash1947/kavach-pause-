@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { LANGUAGES, TRANSLATIONS } from '../src/data/i18n.ts';
 import { DEMO_PRESETS } from '../src/data/presets.ts';
 import { RECOVERY_ROUTES } from '../src/data/recovery.ts';
 import {
@@ -283,4 +284,20 @@ test('live call: synthetic scam and legitimate bank simulations hand off to exis
   const legitDisplayed = getDisplayedIntervention(state);
   assert.equal(legitDisplayed.result?.riskLevel, 'LOW');
   assert.equal(legitDisplayed.stage, '1_TRUST');
+});
+
+test('i18n: all 6 languages provide complete Simple Mode and offline safety copy', () => {
+  assert.equal(LANGUAGES.length, 6);
+  for (const lang of LANGUAGES) {
+    const copy = TRANSLATIONS[lang.code];
+    assert.ok(copy, `Missing translations for ${lang.code}`);
+    assert.ok(copy.offlineBanner.trim().length > 0);
+    assert.ok(copy.familyAlertMessage.trim().length > 0);
+    for (const key of ['suspiciousCall', 'askingForMoney', 'scammed'] as const) {
+      const scenario = copy.scenarios[key];
+      assert.ok(scenario.buttonTitle.trim().length > 0);
+      assert.ok(scenario.spokenScript.trim().length > 0);
+      assert.ok(scenario.steps.length >= 4);
+    }
+  }
 });

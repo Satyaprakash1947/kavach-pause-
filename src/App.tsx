@@ -3,21 +3,30 @@ import {
   CheckSquare,
   ExternalLink,
   FileText,
+  Globe,
   Loader2,
   Lock,
   Mic,
   Shield,
   Sparkles,
+  WifiOff,
 } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { CalmVoiceCard } from './components/CalmVoiceCard';
 import { EvidenceCards } from './components/EvidenceCards';
 import { GuardianPingCard } from './components/GuardianPingCard';
-import { LiveCallDemo } from './components/LiveCallDemo';
 import { RecoveryActionCard } from './components/RecoveryActionCard';
 import { RiskSummaryCard } from './components/RiskSummaryCard';
+import { SimpleMode } from './components/SimpleMode';
 import { StageProgress } from './components/StageProgress';
+import { LANGUAGES, TRANSLATIONS, type LanguageCode } from './data/i18n';
 import { DEMO_PRESETS } from './data/presets';
+
+const LiveCallDemo = lazy(() =>
+  import('./components/LiveCallDemo').then((m) => ({
+    default: m.LiveCallDemo,
+  })),
+);
 import { STAGES } from './data/recovery';
 import {
   applyAnalysisSuccess,
@@ -38,11 +47,28 @@ export function App() {
   const [state, setState] = useState<InterventionAppState>(
     createInitialInterventionState,
   );
+  const [uiMode, setUiMode] = useState<'standard' | 'simple'>('standard');
+  const [language, setLanguage] = useState<LanguageCode>('en');
+  const [largeText, setLargeText] = useState(false);
+  const [isOffline, setIsOffline] = useState(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false,
+  );
   const [workspaceMode, setWorkspaceMode] = useState<'transcript' | 'live'>(
     'transcript',
   );
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const transcriptRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    const handleOnline = () => setIsOffline(false);
+    const handleOffline = () => setIsOffline(true);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   const activePreset = getActivePreset(state);
   const displayed = getDisplayedIntervention(state);
@@ -73,6 +99,16 @@ export function App() {
   const analyzeTranscriptText = async (rawTranscript: string) => {
     const trimmed = rawTranscript.trim();
     if (!trimmed) return;
+
+    if (isOffline) {
+      setState((prev) =>
+        applyAnalysisSuccess(
+          prev,
+          runSafetyFallback(trimmed, TRANSLATIONS[language].offlineBanner),
+        ),
+      );
+      return;
+    }
 
     setIsAnalyzing(true);
     try {
@@ -204,13 +240,66 @@ export function App() {
             </a>
           </nav>
 
-          <span className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-1 text-[10px] font-semibold text-teal-300 md:hidden">
-            BREAK THE SPELL
-          </span>
+          <div className="flex items-center gap-2">
+            <label htmlFor="lang-select" className="sr-only">
+              Select language
+            </label>
+            <div className="relative flex items-center">
+              <Globe className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-teal-400" />
+              <select
+                id="lang-select"
+                value={language}
+                onChange={(e) => setLanguage(e.target.value as LanguageCode)}
+                className="min-h-[40px] rounded-xl border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-2.5 text-xs font-semibold text-slate-100 focus:border-teal-400 focus:outline-none"
+              >
+                {LANGUAGES.map((lang) => (
+                  <option key={lang.code} value={lang.code}>
+                    {lang.nativeLabel}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                setUiMode((prev) =>
+                  prev === 'standard' ? 'simple' : 'standard',
+                )
+              }
+              aria-pressed={uiMode === 'simple'}
+              className={`min-h-[40px] rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors ${
+                uiMode === 'simple'
+                  ? 'border-teal-400 bg-teal-500 text-slate-950'
+                  : 'border-slate-700 bg-slate-900 text-teal-300 hover:bg-slate-800'
+              }`}
+            >
+              {uiMode === 'simple' ? 'Standard Mode' : 'Simple Mode'}
+            </button>
+          </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl space-y-10 px-4 pb-16 pt-6 sm:pt-8">
+      <main className="mx-auto max-w-5xl space-y-8 px-3 pb-16 pt-5 sm:px-4 sm:pt-8">
+        {isOffline && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center gap-2.5 rounded-2xl border border-amber-500/40 bg-amber-950/50 px-4 py-3 text-xs font-medium text-amber-100"
+          >
+            <WifiOff className="h-4 w-4 shrink-0 text-amber-300" />
+            <span>{TRANSLATIONS[language].offlineBanner}</span>
+          </div>
+        )}
+
+        {uiMode === 'simple' ? (
+          <SimpleMode
+            language={language}
+            largeText={largeText}
+            onToggleLargeText={() => setLargeText((v) => !v)}
+          />
+        ) : (
+          <>
         {/* Hero Section */}
         <section
           aria-label="KavachPause overview"
@@ -301,10 +390,20 @@ export function App() {
 
             {workspaceMode === 'live' ? (
               <>
-                <LiveCallDemo
-                  isAnalyzing={isAnalyzing}
-                  onAnalyzeConversation={handleLiveAnalyzeHandoff}
-                />
+                <Suspense
+                  fallback={
+                    <div className="flex items-center gap-2 rounded-2xl border border-slate-800 bg-slate-900/80 p-4 text-xs text-slate-300">
+                      <Loader2 className="h-4 w-4 animate-spin text-teal-400" />
+                      Loading Live Call Demo...
+                    </div>
+                  }
+                >
+                  <LiveCallDemo
+                    language={language}
+                    isAnalyzing={isAnalyzing}
+                    onAnalyzeConversation={handleLiveAnalyzeHandoff}
+                  />
+                </Suspense>
                 <StageProgress currentStage={displayed.stage} />
               </>
             ) : (
@@ -537,6 +636,8 @@ export function App() {
             />
           </div>
         </section>
+          </>
+        )}
 
         {/* How It Works */}
         <section

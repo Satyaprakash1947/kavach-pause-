@@ -9,7 +9,12 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  LANGUAGES,
+  TRANSLATIONS,
+  type LanguageCode,
+} from '../data/i18n';
 import {
   appendFinalTranscript,
   composeLiveDisplayTranscript,
@@ -21,8 +26,10 @@ import {
   type SpeechRecognitionLike,
   type SyntheticCallScenario,
 } from '../lib/liveCall';
+import { runSafetyFallback } from '../lib/safetyFallback';
 
 interface LiveCallDemoProps {
+  language?: LanguageCode;
   isAnalyzing: boolean;
   onAnalyzeConversation: (transcript: string) => void;
 }
@@ -58,6 +65,7 @@ const PERMISSION_LABELS: Record<
 };
 
 export function LiveCallDemo({
+  language = 'en',
   isAnalyzing,
   onAnalyzeConversation,
 }: LiveCallDemoProps) {
@@ -78,10 +86,18 @@ export function LiveCallDemo({
   const manualStopRef = useRef(false);
 
   const capabilities = detectLiveCallCapabilities();
+  const langMeta = LANGUAGES.find((l) => l.code === language) ?? LANGUAGES[0];
+  const langCopy = TRANSLATIONS[language];
   const displayTranscript = composeLiveDisplayTranscript(
     committedTranscript,
     interimTranscript,
   );
+
+  const preliminaryCheck = useMemo(() => {
+    const trimmed = displayTranscript.trim();
+    if (trimmed.length < 25) return null;
+    return runSafetyFallback(trimmed, 'Preliminary live segment check.');
+  }, [displayTranscript]);
 
   const stopAudioMeter = () => {
     if (rafRef.current !== null) {
@@ -201,7 +217,7 @@ export function LiveCallDemo({
     const recognition = new SpeechCtor();
     recognition.continuous = true;
     recognition.interimResults = true;
-    recognition.lang = 'en-IN';
+    recognition.lang = langMeta.bcp47;
 
     recognition.onresult = (event) => {
       let interim = '';
@@ -333,7 +349,7 @@ export function LiveCallDemo({
         </span>
       </p>
 
-      {!capabilities.hasSpeechRecognition && (
+      {!capabilities.hasSpeechRecognition ? (
         <div
           role="status"
           className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-950/40 px-3 py-2 text-xs text-amber-200"
@@ -345,6 +361,13 @@ export function LiveCallDemo({
             call simulation.
           </span>
         </div>
+      ) : (
+        language !== 'en' &&
+        language !== 'hi' && (
+          <p className="rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-[11px] text-slate-300">
+            {langCopy.speechLangNote}
+          </p>
+        )
       )}
 
       {errorMessage && (
@@ -459,6 +482,27 @@ export function LiveCallDemo({
           className="mt-2 w-full rounded-xl border border-slate-700 bg-slate-950/90 p-3 text-sm leading-relaxed text-slate-100 placeholder:text-slate-500 focus:border-teal-400 focus:outline-none"
         />
       </div>
+
+      {/* Preliminary Incremental Check */}
+      {preliminaryCheck && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`rounded-xl border px-3 py-2 text-xs ${
+            preliminaryCheck.riskLevel === 'CRITICAL' ||
+            preliminaryCheck.riskLevel === 'HIGH'
+              ? 'border-rose-500/40 bg-rose-950/35 text-rose-200'
+              : 'border-slate-700 bg-slate-950/80 text-slate-200'
+          }`}
+        >
+          <span className="font-bold">
+            Preliminary Live Signal ({preliminaryCheck.riskLevel}):
+          </span>{' '}
+          {preliminaryCheck.scamPattern}. Click{' '}
+          <strong>Analyze Conversation</strong> for full intervention &amp;
+          recovery guidance.
+        </div>
+      )}
 
       {/* Analyze Conversation Handoff */}
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
