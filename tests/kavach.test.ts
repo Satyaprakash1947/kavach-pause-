@@ -10,6 +10,13 @@ import {
   stepDemoPreset,
   updateTranscriptState,
 } from '../src/lib/interventionState.ts';
+import {
+  appendFinalTranscript,
+  composeLiveDisplayTranscript,
+  detectLiveCallCapabilities,
+  startMicCaptureCheck,
+  SYNTHETIC_LIVE_SCENARIOS,
+} from '../src/lib/liveCall.ts';
 import { runSafetyFallback } from '../src/lib/safetyFallback.ts';
 import { validateAnalysisPayload } from '../src/lib/validation.ts';
 
@@ -197,4 +204,83 @@ test('editing or clearing transcript invalidates stale analysis', () => {
   assert.equal(state.isAnalysisStale, false);
   assert.equal(getDisplayedIntervention(state).result, null);
   assert.equal(getDisplayedIntervention(state).stage, '1_TRUST');
+});
+
+test('live call: transcript accumulation combines final and interim text cleanly', () => {
+  let committed = '';
+  committed = appendFinalTranscript(committed, 'Hello this is CBI');
+  committed = appendFinalTranscript(committed, '   stay on video  ');
+  assert.equal(committed, 'Hello this is CBI stay on video');
+
+  const display = composeLiveDisplayTranscript(committed, 'lock your door');
+  assert.equal(display, 'Hello this is CBI stay on video lock your door');
+});
+
+test('live call: permission denied never pretends to listen', async () => {
+  const deniedErr = new Error('Permission denied');
+  deniedErr.name = 'NotAllowedError';
+
+  const result = await startMicCaptureCheck({
+    getUserMedia: async () => {
+      throw deniedErr;
+    },
+    SpeechRecognitionCtor: null,
+  });
+
+  assert.equal(result.outcome.ok, false);
+  assert.equal(result.outcome.permissionStatus, 'denied');
+  assert.equal(result.stream, null);
+});
+
+test('live call: unsupported browser or missing speech API stops stream and reports unsupported', async () => {
+  assert.deepEqual(detectLiveCallCapabilities({}, {}), {
+    hasMediaDevices: false,
+    hasSpeechRecognition: false,
+  });
+
+  const noMedia = await startMicCaptureCheck({
+    getUserMedia: undefined,
+    SpeechRecognitionCtor: null,
+  });
+  assert.equal(noMedia.outcome.ok, false);
+  assert.equal(noMedia.outcome.permissionStatus, 'unsupported');
+
+  let trackStopped = false;
+  const fakeStream = {
+    getTracks: () => [{ stop: () => { trackStopped = true; } }],
+  } as unknown as MediaStream;
+
+  const noSpeech = await startMicCaptureCheck({
+    getUserMedia: async () => fakeStream,
+    SpeechRecognitionCtor: null,
+  });
+  assert.equal(noSpeech.outcome.ok, false);
+  assert.equal(noSpeech.outcome.permissionStatus, 'unsupported');
+  assert.equal(trackStopped, true);
+  assert.equal(noSpeech.stream, null);
+});
+
+test('live call: synthetic scam and legitimate bank simulations hand off to existing pipeline', () => {
+  const scamScenario = SYNTHETIC_LIVE_SCENARIOS.find((s) => s.id === 'scam')!;
+  const legitScenario = SYNTHETIC_LIVE_SCENARIOS.find((s) => s.id === 'legit')!;
+
+  let scamTranscript = '';
+  for (const line of scamScenario.lines) {
+    scamTranscript = appendFinalTranscript(scamTranscript, line);
+  }
+  let state = updateTranscriptState(createInitialInterventionState(), scamTranscript);
+  state = applyAnalysisSuccess(state, runSafetyFallback(scamTranscript));
+  const scamDisplayed = getDisplayedIntervention(state);
+  assert.equal(scamDisplayed.result?.riskLevel, 'CRITICAL');
+  assert.equal(scamDisplayed.stage, '4_FINANCIAL');
+
+  let legitTranscript = '';
+  for (const line of legitScenario.lines) {
+    legitTranscript = appendFinalTranscript(legitTranscript, line);
+  }
+  state = updateTranscriptState(state, legitTranscript);
+  state = applyAnalysisSuccess(state, runSafetyFallback(legitTranscript));
+  const legitDisplayed = getDisplayedIntervention(state);
+  assert.equal(legitDisplayed.result?.riskLevel, 'LOW');
+  assert.equal(legitDisplayed.stage, '1_TRUST');
 });

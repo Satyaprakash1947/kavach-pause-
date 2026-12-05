@@ -2,8 +2,10 @@ import {
   ArrowDown,
   CheckSquare,
   ExternalLink,
+  FileText,
   Loader2,
   Lock,
+  Mic,
   Shield,
   Sparkles,
 } from 'lucide-react';
@@ -11,6 +13,7 @@ import { useRef, useState } from 'react';
 import { CalmVoiceCard } from './components/CalmVoiceCard';
 import { EvidenceCards } from './components/EvidenceCards';
 import { GuardianPingCard } from './components/GuardianPingCard';
+import { LiveCallDemo } from './components/LiveCallDemo';
 import { RecoveryActionCard } from './components/RecoveryActionCard';
 import { RiskSummaryCard } from './components/RiskSummaryCard';
 import { StageProgress } from './components/StageProgress';
@@ -34,6 +37,9 @@ import type { RecoveryRouteId, StageId } from './types/kavach';
 export function App() {
   const [state, setState] = useState<InterventionAppState>(
     createInitialInterventionState,
+  );
+  const [workspaceMode, setWorkspaceMode] = useState<'transcript' | 'live'>(
+    'transcript',
   );
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const transcriptRef = useRef<HTMLTextAreaElement | null>(null);
@@ -64,8 +70,8 @@ export function App() {
     setState((prev) => updateTranscriptState(prev, value));
   };
 
-  const handleAnalyze = async () => {
-    const trimmed = state.transcript.trim();
+  const analyzeTranscriptText = async (rawTranscript: string) => {
+    const trimmed = rawTranscript.trim();
     if (!trimmed) return;
 
     setIsAnalyzing(true);
@@ -126,13 +132,25 @@ export function App() {
     }
   };
 
+  const handleAnalyze = () => {
+    void analyzeTranscriptText(state.transcript);
+  };
+
+  const handleLiveAnalyzeHandoff = (liveTranscript: string) => {
+    setState((prev) => updateTranscriptState(prev, liveTranscript));
+    void analyzeTranscriptText(liveTranscript);
+  };
+
   const handleChangeRecoveryRoute = (recoveryRoute: RecoveryRouteId) => {
     setState((prev) => selectRecoveryRouteState(prev, recoveryRoute));
   };
 
   const focusTranscript = () => {
-    transcriptRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    setTimeout(() => transcriptRef.current?.focus(), 250);
+    setWorkspaceMode('transcript');
+    setTimeout(() => {
+      transcriptRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      transcriptRef.current?.focus();
+    }, 50);
   };
 
   return (
@@ -243,9 +261,55 @@ export function App() {
           aria-label="Intervention workspace"
           className="grid grid-cols-1 gap-5 lg:grid-cols-12"
         >
-          {/* Left Column: Presets, State Machine, Transcript Input */}
+          {/* Left Column: Mode Switcher, Presets/Live Call Demo, State Machine, Transcript */}
           <div className="space-y-4 lg:col-span-7">
-            {/* Demo Presets */}
+            {/* Mode Switcher */}
+            <div
+              role="tablist"
+              aria-label="Input mode"
+              className="grid grid-cols-2 gap-2 rounded-2xl border border-slate-800 bg-slate-900/80 p-1.5 shadow-lg shadow-black/20"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceMode === 'transcript'}
+                onClick={() => setWorkspaceMode('transcript')}
+                className={`inline-flex items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition-colors ${
+                  workspaceMode === 'transcript'
+                    ? 'bg-teal-500 text-slate-950'
+                    : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <FileText className="h-3.5 w-3.5" />
+                Transcript & Presets
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceMode === 'live'}
+                onClick={() => setWorkspaceMode('live')}
+                className={`inline-flex items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition-colors ${
+                  workspaceMode === 'live'
+                    ? 'bg-teal-500 text-slate-950'
+                    : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <Mic className="h-3.5 w-3.5" />
+                Live Call Demo
+              </button>
+            </div>
+
+            {workspaceMode === 'live' ? (
+              <>
+                <LiveCallDemo
+                  isAnalyzing={isAnalyzing}
+                  onAnalyzeConversation={handleLiveAnalyzeHandoff}
+                />
+                <StageProgress currentStage={displayed.stage} />
+              </>
+            ) : (
+              <>
+                {/* Demo Presets */}
             <section
               id="demo-presets"
               aria-label="One-click demo presets"
@@ -407,6 +471,8 @@ export function App() {
                 </button>
               </div>
             </section>
+              </>
+            )}
           </div>
 
           {/* Right Column: Risk Assessment, Calm Script, Evidence, Guardian Ping, Recovery */}
